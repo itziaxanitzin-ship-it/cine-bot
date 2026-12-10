@@ -1,0 +1,76 @@
+feeds:
+  - name: The New York Times (Movies)
+    url: https://rss.nytimes.com/services/xml/rss/nyt/Movies.xml
+    weight: 3
+  - name: The Hollywood Reporter
+    url: https://www.hollywoodreporter.com/c/movies/feed/
+    weight: 3
+  - name: Culture crave on facebook
+    url: https://fetchrss.com/feed/1xbfrvABWDnX1xbfrcBvb31O.rss
+    weight: 3
+  - name: Deadline
+    url: https://deadline.com/category/film/feed/
+    weight: 3
+  - name: TheWrap 
+    url: https://www.thewrap.com/feed/
+    weight: 2
+  - name: Screen Daily 
+    url: https://www.screendaily.com/45187.rss
+    weight: 2
+  - name: Indie Wire 
+    url: https://www.indiewire.com/feed/
+    weight: 2
+  - name: The playlist 
+    url: https://theplaylist.net/feed/
+    weight: 2
+  - name: Cine premiere  
+    url: https://www.cinepremiere.com.mx/feed/
+    weight: 2
+  - name: Sensa cine
+    url: https://rss.app/feeds/3vQfs3tLTT4cuS7g.xml
+    weight: 2      
+  - name: Google News (Rumores DC/Marvel/X)
+    url: https://news.google.com/rss/search?q=(Marvel+OR+DC+OR+Superman+OR+Batman+OR+Avengers+OR+Spider-Man)+(rumor+OR+leak+OR+trailer+OR+movie)+when:1d&hl=en-US&gl=US&ceid=US:en
+    weight: 2
+  - name: ComicBook
+    url: https://comicbook.com/feed/
+    weight: 1
+  - name: Collider
+    url: https://collider.com/feed/
+    weight: 1
+  - name: ScreenRant
+    url: https://screenrant.com/feed/
+    weight: 1
+  - name: IGN Movies
+    url: https://feeds.feedburner.com/ign/movies-articles
+    weight: 1
+  - name: Variety Film
+    url: https://variety.com/v/film/feed/
+    weight: 3
+
+priorities:
+  - DC Studios
+  - Superman
+  - Batman
+  - Marvel
+  - Avengers
+  - Spider-Man
+  - X-Men
+  - James Gunn
+  - rumor
+  - leak
+  - trailer
+  - casting
+  - reparto
+  - filtración 
+  - estreno
+  - cine
+  - HBO
+  - Netflix
+  - letterbox 
+  - series
+  - peliculas
+
+max_age_hours: 24
+max_items_per_feed: 10
+max_candidates_for_ai: 20

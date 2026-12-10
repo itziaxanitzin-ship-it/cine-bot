@@ -1,0 +1,9 @@
+# Ajustes del ciclo del bot. Los secretos NO van aquí: van en variables de entorno (.env / Railway).
+interval_minutes: 60          # cada cuánto se proponen noticias
+choice_timeout_minutes: 5     # tiempo para elegir; si pasa, el bot elige la opción #1 y manda el post
+options_count: 5              # cuántas opciones se muestran
+stale_after_minutes: 15       # si el bot estuvo apagado más tiempo que esto, no auto-elige noticias viejas
+timezone: America/Mexico_City
+active_start_hour: 7          # solo corre de 7:00 a 22:59 hora local (pon 0 y 24 para todo el día)
+active_end_hour: 23
+keep_output_jobs: 50          # cuántas carpetas de imágenes viejas se conservan
