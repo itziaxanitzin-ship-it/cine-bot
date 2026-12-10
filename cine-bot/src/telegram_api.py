@@ -66,6 +66,18 @@ class Telegram:
             data["caption"] = caption[:1024]
         return self._call("sendPhoto", data, files={"photo": ("post.jpg", content)}, timeout=60)
 
+    def download_file(self, file_id: str, dest: str) -> None:
+        info = self._call("getFile", {"file_id": file_id})
+        url = f"https://api.telegram.org/file/bot{self.token}/{info['file_path']}"
+        try:
+            resp = request_with_retry("GET", url, timeout=60, tries=2)
+        except requests.RequestException as err:
+            raise TelegramError(f"descarga: {safe_err(err)}") from None
+        if not resp.ok:
+            raise TelegramError(f"descarga: HTTP {resp.status_code}", code=resp.status_code)
+        with open(dest, "wb") as f:
+            f.write(resp.content)
+
     def answer_callback(self, callback_id: str, text: str = "") -> None:
         self._call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text}, tries=1)
 
