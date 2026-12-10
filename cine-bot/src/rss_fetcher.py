@@ -41,6 +41,12 @@ def _clean_html(text: str) -> str:
     return re.sub(r"\s+", " ", html.unescape(no_tags)).strip()
 
 
+def _clean_url(url: str) -> str:
+    """Quita parámetros de rastreo para que la misma nota no parezca nueva."""
+    url = re.sub(r"(?<=[?&])(utm_[a-z]+|fbclid|gclid)=[^&#]*&?", "", url)
+    return url.rstrip("?&")
+
+
 def _load_feed(feed_info: dict, fetch_fn: Callable[[str], bytes], per_feed: int) -> list[tuple[dict, Any]]:
     """Devuelve [(feed_info, entry), ...]. Un feed caído NO frena a los demás."""
     try:
@@ -70,7 +76,7 @@ def fetch_candidates(config_path: str, db: Any, now: float | None = None,
     candidates: list[dict] = []
     seen_links: set[str] = set()
     for feed_info, entry in (pair for chunk in results for pair in chunk):
-        link = (entry.get("link") or "").strip()
+        link = _clean_url((entry.get("link") or "").strip())
         title = _clean_html(entry.get("title") or "")
         if not link or not title or link in seen_links or db.has(link):
             continue
@@ -92,5 +98,5 @@ def fetch_candidates(config_path: str, db: Any, now: float | None = None,
         })
 
     candidates.sort(key=lambda c: c["keyword_score"], reverse=True)
-    candidates = drop_similar(candidates, db.recent_titles(now - 48 * 3600))
+    candidates = drop_similar(candidates, db.recent_titles(now - 7 * 24 * 3600))
     return candidates[:max_total]

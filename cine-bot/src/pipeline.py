@@ -8,6 +8,8 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from PIL import Image
+
 from src import gemini
 from src.http_utils import safe_err
 from src.image_finder import download_best_image
@@ -19,8 +21,10 @@ from src.telegram_api import EMPTY_KEYBOARD, Telegram, TelegramError, options_ke
 
 log = logging.getLogger(__name__)
 ALERT_COOLDOWN_S = 30 * 60
+MEMORY_S = 7 * 24 * 3600  # cuánto tiempo recuerdo lo que ya te mostré
 HELP = ("🎬 <b>Bot de noticias de cine</b>\n"
         "Cada hora te mando 5 opciones. Toca un número para elegir; si no eliges a tiempo, elijo la #1.\n\n"
+        "Si no encuentro foto, mándame una y armo el post. /sinfoto lo genera con fondo liso.\n\n"
         "/ahora — buscar opciones ahora mismo\n/ayuda — este mensaje")
 
 
@@ -86,7 +90,11 @@ class Pipeline:
         if not cands:
             log.info("No hay noticias nuevas por ahora.")
             return None
-        options = self.options_fn(cands, self.s.options_count)
+        shown = self.store.recent_titles(self.clock() - MEMORY_S)
+        options = self.options_fn(cands, self.s.options_count, shown)
+        if not options:
+            log.info("Todo lo encontrado ya te lo había mostrado.")
+            return None
         items = [{**cands[o["index"]], "titulo_es": o["titulo_es"], "resumen_es": o["resumen_es"]}
                  for o in options]
         pid = self.store.create_proposal(items, self.s.choice_timeout_minutes * 60, self.clock())
@@ -108,7 +116,8 @@ class Pipeline:
             return
         self.store.kv_set("last_run", str(self.clock()))  # primero: un fallo no provoca bucles de reintento
         try:
-            self.propose()
+            if self.propose() is None and force:
+                self.tg.send_message("No encontré noticias nuevas en tus fuentes por ahora.", parse_mode=None)
         except Exception as err:  # noqa: BLE001
             log.error("Falló el ciclo de propuesta: %s", safe_err(err))
             self._alert("propose", f"⚠️ No pude buscar noticias: {safe_err(err)}")
@@ -122,7 +131,8 @@ class Pipeline:
         if pos is None:
             for it in items:
                 self.store.set_status(it["link"], "rejected")
-            self._edit(prop, items, "🚫 Descartadas. En la próxima hora habrá nuevas opciones.")
+            self._edit(prop, items, "🚫 Descartadas. Busco otras en tus fuentes…")
+            self.run_cycle(force=True)
             return True
         pos = pos if 1 <= pos <= len(items) else 1
         chosen = items[pos - 1]
@@ -146,33 +156,87 @@ class Pipeline:
             os.makedirs(job_dir, exist_ok=True)
             raw = self.image_fn(post["query_imagen"], article.get("image_url", ""),
                                 os.path.join(job_dir, "raw_image.jpg"), url)
-            final = os.path.join(job_dir, "post_final.jpg")
-            self.render_fn(badge=post["badge"], titulo_blanco=post["titulo_blanco"],
-                           titulo_amarillo=post["titulo_amarillo"], image_path=raw, output_jpg=final)
-            with open(os.path.join(job_dir, "job.json"), "w", encoding="utf-8") as f:
-                json.dump({"article": {k: article.get(k) for k in ("link", "title", "source", "summary")},
-                           "post": post, "fallback": used_fallback}, f, ensure_ascii=False, indent=2)
-
-            full = build_caption(post["caption"], url)
-            if len(full) <= 1024:
-                self.tg.send_photo(final, full)
-            else:  # el límite de Telegram para pies de foto es 1024: el texto completo va en otro mensaje
-                self.tg.send_photo(final, "📰 " + article.get("titulo_es", article["title"])[:200])
-                self.tg.send_message(full, parse_mode=None)
-            if not raw:
-                self.tg.send_message("⚠️ No encontré foto para esta noticia (fondo liso). "
-                                     "Puedes cambiarla antes de publicar.", parse_mode=None)
-            if used_fallback:
-                self.tg.send_message("⚠️ Gemini no respondió bien; usé una versión básica del texto. "
-                                     "Revísalo antes de publicar.", parse_mode=None)
-            self.store.set_status(url, "sent")
-            self._prune_output()
-            log.info("Post enviado: %s", article["title"][:80])
+            data = {"article": {k: article.get(k) for k in ("link", "title", "titulo_es", "source", "summary")},
+                    "post": post, "fallback": used_fallback}
+            if raw:
+                self._deliver(data, job_dir, raw)
+            else:
+                self._ask_photo(data)
         except Exception as err:  # noqa: BLE001
-            self.store.set_status(url, "failed")
-            log.error("Falló la generación del post: %s", safe_err(err))
-            self._alert("produce", f"❌ No pude generar el post de «{article['title'][:80]}»: {safe_err(err)}\n"
-                                   "Escribe /ahora para recibir nuevas opciones.")
+            self._fail(article, err)
+
+    def _fail(self, article: dict, err: Exception) -> None:
+        self.store.set_status(article["link"], "failed")
+        log.error("Falló la generación del post: %s", safe_err(err))
+        self._alert("produce", f"❌ No pude generar el post de «{article['title'][:80]}»: {safe_err(err)}\n"
+                               "Escribe /ahora para recibir nuevas opciones.")
+
+    def _new_job_dir(self) -> str:
+        job_dir = os.path.join(self.data_dir, "output", datetime.now().strftime("%Y%m%d_%H%M%S_%f"))
+        os.makedirs(job_dir, exist_ok=True)
+        return job_dir
+
+    def _deliver(self, data: dict, job_dir: str, image_path: str) -> None:
+        article, post = data["article"], data["post"]
+        final = os.path.join(job_dir, "post_final.jpg")
+        self.render_fn(badge=post["badge"], titulo_blanco=post["titulo_blanco"],
+                       titulo_amarillo=post["titulo_amarillo"], image_path=image_path, output_jpg=final)
+        with open(os.path.join(job_dir, "job.json"), "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+
+        full = build_caption(post["caption"], article["link"])
+        if len(full) <= 1024:
+            self.tg.send_photo(final, full)
+        else:  # el límite de Telegram para pies de foto es 1024: el texto completo va en otro mensaje
+            self.tg.send_photo(final, "📰 " + (article.get("titulo_es") or article["title"])[:200])
+            self.tg.send_message(full, parse_mode=None)
+        if data["fallback"]:
+            self.tg.send_message("⚠️ Gemini no respondió bien; usé una versión básica del texto. "
+                                 "Revísalo antes de publicar.", parse_mode=None)
+        self.store.set_status(article["link"], "sent")
+        self._prune_output()
+        log.info("Post enviado: %s", article["title"][:80])
+
+    # ------------------------------------------------------------ foto manual
+    def _pending(self) -> list[dict]:
+        return json.loads(self.store.kv_get("pending_photos", "[]"))
+
+    def _save_pending(self, pending: list[dict]) -> None:
+        self.store.kv_set("pending_photos", json.dumps(pending[-10:], ensure_ascii=False))
+
+    def _ask_photo(self, data: dict) -> None:
+        article = data["article"]
+        title = article.get("titulo_es") or article["title"]
+        msg = self.tg.send_message(
+            f"📷 No encontré foto para:\n«{title}»\n{article['link']}\n\n"
+            "Mándame una (responde a este mensaje) y armo el post. O escribe /sinfoto para usar fondo liso.",
+            parse_mode=None)
+        self.store.set_status(article["link"], "waiting_photo")
+        self._save_pending(self._pending() + [{**data, "message_id": msg["message_id"]}])
+
+    def _finish_pending(self, msg: dict, file_id: str | None) -> None:
+        """Termina un post que esperaba foto (file_id=None: con fondo liso)."""
+        pending = self._pending()
+        if not pending:
+            self.tg.send_message("No tengo ningún post esperando foto.", parse_mode=None)
+            return
+        reply_id = (msg.get("reply_to_message") or {}).get("message_id")
+        i = next((n for n, p in enumerate(pending) if p["message_id"] == reply_id), len(pending) - 1)
+        data = pending[i]
+        try:
+            job_dir = self._new_job_dir()
+            raw = ""
+            if file_id:
+                raw = os.path.join(job_dir, "raw_image.jpg")
+                self.tg.download_file(file_id, raw)
+                with Image.open(raw) as img:
+                    img.verify()
+            self._deliver(data, job_dir, raw)
+        except Exception as err:  # noqa: BLE001 - se conserva el pendiente para reintentar
+            log.error("No pude usar la foto: %s", safe_err(err))
+            self.tg.send_message("❌ No pude usar esa foto. Mándame otra.", parse_mode=None)
+            return
+        self._save_pending(pending[:i] + pending[i + 1:])
 
     def _prune_output(self) -> None:
         root = os.path.join(self.data_dir, "output")
@@ -214,11 +278,21 @@ class Pipeline:
     def _handle_message(self, msg: dict) -> None:
         if not self._authorized((msg.get("chat") or {}).get("id")):
             return
+        file_id = None
+        if msg.get("photo"):
+            file_id = msg["photo"][-1]["file_id"]  # la última es la de mayor resolución
+        elif (msg.get("document") or {}).get("mime_type", "").startswith("image/"):
+            file_id = msg["document"]["file_id"]  # foto enviada "como archivo" (sin comprimir)
+        if file_id:
+            self._finish_pending(msg, file_id)
+            return
         if self.clock() - msg.get("date", 0) > 300:
-            return  # mensajes viejos reentregados tras un reinicio
+            return  # comandos viejos reentregados tras un reinicio
         text = (msg.get("text") or "").strip().lower()
         if text.startswith("/ahora"):
             self.run_cycle(force=True)
+        elif text.startswith("/sinfoto"):
+            self._finish_pending(msg, None)
         elif text.startswith(("/start", "/ayuda")):
             self.tg.send_message(HELP)
 
