@@ -145,7 +145,7 @@ class Pipeline:
             job_dir = os.path.join(self.data_dir, "output", datetime.now().strftime("%Y%m%d_%H%M%S"))
             os.makedirs(job_dir, exist_ok=True)
             raw = self.image_fn(post["query_imagen"], article.get("image_url", ""),
-                                os.path.join(job_dir, "raw_image.jpg"))
+                                os.path.join(job_dir, "raw_image.jpg"), url)
             final = os.path.join(job_dir, "post_final.jpg")
             self.render_fn(badge=post["badge"], titulo_blanco=post["titulo_blanco"],
                            titulo_amarillo=post["titulo_amarillo"], image_path=raw, output_jpg=final)
@@ -159,6 +159,9 @@ class Pipeline:
             else:  # el límite de Telegram para pies de foto es 1024: el texto completo va en otro mensaje
                 self.tg.send_photo(final, "📰 " + article.get("titulo_es", article["title"])[:200])
                 self.tg.send_message(full, parse_mode=None)
+            if not raw:
+                self.tg.send_message("⚠️ No encontré foto para esta noticia (fondo liso). "
+                                     "Puedes cambiarla antes de publicar.", parse_mode=None)
             if used_fallback:
                 self.tg.send_message("⚠️ Gemini no respondió bien; usé una versión básica del texto. "
                                      "Revísalo antes de publicar.", parse_mode=None)
