@@ -84,7 +84,7 @@ def _oscurecer(lienzo: Image.Image) -> None:
     columna = Image.new("L", (1, H))
     for y in range(H):
         mezcla = 0.5 * (1 + math.erf((y - 540) / (80 * math.sqrt(2))))
-        columna.putpixel((0, y), round(255 * 0.88 * mezcla))
+        columna.putpixel((0, y), round(255 * 0.50 * mezcla))
     capa = Image.new("RGBA", (W, H), (0, 0, 0, 255))
     capa.putalpha(columna.resize((W, H)))
     lienzo.alpha_composite(capa)
