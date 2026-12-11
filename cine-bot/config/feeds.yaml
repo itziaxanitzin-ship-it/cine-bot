@@ -31,7 +31,7 @@ feeds:
     weight: 2      
   - name: Google News (Rumores DC/Marvel/X)
     url: https://news.google.com/rss/search?q=(Marvel+OR+DC+OR+Superman+OR+Batman+OR+Avengers+OR+Spider-Man)+(rumor+OR+leak+OR+trailer+OR+movie)+when:1d&hl=en-US&gl=US&ceid=US:en
-    weight: 2
+    weight: 1
   - name: ComicBook
     url: https://comicbook.com/feed/
     weight: 1
