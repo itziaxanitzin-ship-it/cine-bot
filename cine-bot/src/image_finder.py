@@ -1,5 +1,7 @@
 """Descarga la mejor imagen disponible, probando en orden:
-1) TMDb (si hay TMDB_API_KEY)  2) la imagen que trae el RSS  3) la imagen principal (og:image) de la propia nota.
+1) TMDb (solo si hay TMDB_API_KEY)  2) la imagen que trae el RSS  3) la imagen principal (og:image) de la nota
+4) Wikipedia (sin clave): foto de la película/serie/persona mencionada. Uso no comercial.
+Cada fuente deja en el log por qué se descartó, para saber cuál falla.
 """
 import html
 import logging
@@ -54,6 +56,8 @@ def extract_og_image(page_html: str, base_url: str = "") -> str:
 
 def _og_image_from_article(article_url: str) -> str:
     if not article_url or "news.google.com" in article_url:  # ahí el og:image es un logo genérico
+        if article_url:
+            log.info("Nota de Google News: no se puede sacar su foto desde el enlace.")
         return ""
     try:
         r = request_with_retry("GET", article_url, headers=HEADERS, timeout=15, tries=2)
@@ -63,7 +67,75 @@ def _og_image_from_article(article_url: str) -> str:
     if not r.ok:
         log.info("La nota respondió HTTP %s al buscar su imagen (el sitio puede bloquear bots).", r.status_code)
         return ""
-    return extract_og_image(r.text, article_url)
+    img = extract_og_image(r.text, article_url)
+    if not img:
+        log.info("La nota abrió bien pero no trae og:image.")
+    return img
+
+
+WIKI_API = "https://en.wikipedia.org/w/api.php"
+WIKI_HEADERS = {"User-Agent": "CineBot/1.0 (bot personal de noticias; uso no comercial)"}
+_BAD_IMG = re.compile(r"(logo|flag|icon|symbol|\.svg)", re.IGNORECASE)
+_TITLE_STOP = {
+    "the", "a", "an", "new", "first", "says", "say", "said", "is", "are", "was", "will", "has", "have", "how",
+    "why", "what", "after", "exclusive", "he", "she", "it", "they", "his", "her", "their", "found", "out",
+    "about", "on", "in", "for", "to", "with", "at", "by", "from", "and", "or", "of", "as", "that", "this",
+    "reveals", "confirms", "joins", "casting", "cast", "role", "movie", "film", "series", "trailer",
+    "rumor", "leak", "reportedly", "just", "gets", "get", "sets", "set", "make", "makes", "dark", "darkest",
+}
+
+
+def guess_queries(query_imagen: str, title: str) -> list[str]:
+    """Consultas para Wikipedia: la de Gemini y, además, nombres propios del titular (rachas de palabras
+    con mayúscula, cortadas en palabras vacías como 'Says', 'He', 'About')."""
+    queries: list[str] = []
+    if query_imagen.strip():
+        queries.append(query_imagen.strip())
+    run: list[str] = []
+
+    def flush() -> None:
+        phrase = " ".join(run).strip(" .,:;’'\"“”‘")
+        if len(phrase) >= 4 and phrase not in queries:
+            queries.append(phrase)
+        run.clear()
+
+    for raw in re.split(r"\s+", title or ""):
+        word = raw.strip(".,:;!?\"“”‘’()[]")
+        if word and word[0].isupper() and word.lower().replace("'s", "") not in _TITLE_STOP:
+            run.append(word.replace("’s", "").replace("'s", ""))
+            if len(run) == 3:
+                flush()
+        else:
+            flush()
+    flush()
+    return queries[:4]
+
+
+def _search_wikipedia_image(query: str) -> str:
+    """Imagen principal del artículo de Wikipedia que mejor coincide (sin clave de API)."""
+    if not query:
+        return ""
+    try:
+        resp = request_with_retry(
+            "GET", WIKI_API, headers=WIKI_HEADERS, timeout=15, tries=2,
+            params={"action": "query", "format": "json", "generator": "search", "gsrsearch": query,
+                    "gsrlimit": 3, "prop": "pageimages", "piprop": "thumbnail", "pithumbsize": 1280})
+    except requests.RequestException as err:
+        log.info("Wikipedia falló: %s", safe_err(err))
+        return ""
+    if not resp.ok:
+        log.info("Wikipedia respondió HTTP %s", resp.status_code)
+        return ""
+    try:
+        pages = list((resp.json().get("query") or {}).get("pages", {}).values())
+    except ValueError:
+        return ""
+    for page in sorted(pages, key=lambda p: p.get("index", 99)):  # primero el resultado más relevante
+        src = (page.get("thumbnail") or {}).get("source", "")
+        if src and not _BAD_IMG.search(src):
+            return src
+    log.info("Wikipedia: sin imagen útil para %r", query)
+    return ""
 
 
 def _usable(content: bytes) -> bool:
@@ -78,38 +150,51 @@ def _usable(content: bytes) -> bool:
         return False
 
 
-def download_best_image(query_imagen: str, rss_image_url: str, dest_path: str, article_url: str = "") -> str:
-    candidates: list[tuple[str, str]] = []
-    tmdb = _search_tmdb_image(query_imagen, os.getenv("TMDB_API_KEY", "").strip())
-    if tmdb:
-        candidates.append(("TMDb", tmdb))
-    if rss_image_url:
-        candidates.append(("RSS", rss_image_url))
+def _try_download(origin: str, url: str, dest_path: str) -> bool:
+    try:
+        r = request_with_retry("GET", url, headers=HEADERS, timeout=20, tries=2)
+    except requests.RequestException as err:
+        log.info("Imagen %s: no se pudo descargar (%s)", origin, safe_err(err))
+        return False
+    if not r.ok or not r.headers.get("content-type", "").startswith("image/"):
+        log.info("Imagen %s: respuesta no válida (HTTP %s)", origin, r.status_code)
+        return False
+    if not _usable(r.content):
+        return False
+    with open(dest_path, "wb") as f:
+        f.write(r.content)
+    log.info("Imagen tomada de %s", origin)
+    return True
 
+
+def download_best_image(query_imagen: str, rss_image_url: str, dest_path: str, article_url: str = "",
+                        title: str = "") -> str:
+    """Devuelve la ruta de la imagen descargada, o "" si ninguna fuente sirvió."""
     os.makedirs(os.path.dirname(os.path.abspath(dest_path)), exist_ok=True)
-    tried_og = False
-    while True:
-        for origin, url in candidates:
-            try:
-                r = request_with_retry("GET", url, headers=HEADERS, timeout=20, tries=2)
-            except requests.RequestException as err:
-                log.info("Imagen %s: no se pudo descargar (%s)", origin, safe_err(err))
-                continue
-            if not r.ok or not r.headers.get("content-type", "").startswith("image/"):
-                log.info("Imagen %s: respuesta no válida (HTTP %s)", origin, r.status_code)
-                continue
-            if _usable(r.content):
-                with open(dest_path, "wb") as f:
-                    f.write(r.content)
-                log.info("Imagen tomada de %s", origin)
-                return dest_path
-        if tried_og:
-            break
-        tried_og = True
-        og = _og_image_from_article(article_url)  # último recurso: la foto principal de la nota
-        candidates = [("nota (og:image)", og)] if og else []
-        if not candidates:
-            break
-    log.warning("Sin imagen para esta noticia (TMDb=%s, RSS=%s).",
-                "sí" if os.getenv("TMDB_API_KEY", "").strip() else "sin clave", "sí" if rss_image_url else "vacía")
+    tmdb_key = os.getenv("TMDB_API_KEY", "").strip()
+
+    # Cada fuente es perezosa: solo se consulta si las anteriores no dieron imagen.
+    sources = []
+    if tmdb_key:
+        sources.append(("TMDb", lambda: _search_tmdb_image(query_imagen, tmdb_key)))
+    sources.append(("RSS", lambda: rss_image_url))
+    sources.append(("nota (og:image)", lambda: _og_image_from_article(article_url)))
+
+    def wikipedia() -> str:
+        for q in guess_queries(query_imagen, title):
+            url = _search_wikipedia_image(q)
+            if url:
+                log.info("Wikipedia: usé la consulta %r", q)
+                return url
+        return ""
+    sources.append(("Wikipedia", wikipedia))
+
+    for origin, get_url in sources:
+        url = get_url()
+        if not url:
+            log.info("Imagen %s: no hay candidata", origin)
+            continue
+        if _try_download(origin, url, dest_path):
+            return dest_path
+    log.warning("Sin imagen para esta noticia (probé: %s).", ", ".join(o for o, _ in sources))
     return ""

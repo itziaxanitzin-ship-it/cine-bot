@@ -155,7 +155,7 @@ class Pipeline:
             job_dir = os.path.join(self.data_dir, "output", datetime.now().strftime("%Y%m%d_%H%M%S"))
             os.makedirs(job_dir, exist_ok=True)
             raw = self.image_fn(post["query_imagen"], article.get("image_url", ""),
-                                os.path.join(job_dir, "raw_image.jpg"), url)
+                                os.path.join(job_dir, "raw_image.jpg"), url, title=article["title"])
             data = {"article": {k: article.get(k) for k in ("link", "title", "titulo_es", "source", "summary")},
                     "post": post, "fallback": used_fallback}
             if raw:
